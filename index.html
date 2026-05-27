@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>taproot</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.json">
+<style>
+  :root{ --slate:#2a3140; --accent:#f7931a; --accent-d:#d97b06; --line:#e2e6eb; --mut:#6b7480; }
+  *{box-sizing:border-box}
+  body{margin:0;font:15px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#1f2733;background:#f4f6f8}
+  .top{display:flex;align-items:center;gap:.6rem;background:var(--slate);color:#fff;padding:.7rem 1rem}
+  .top b{font-weight:800;letter-spacing:.04em}
+  .top .exp{font-size:.62rem;background:rgba(247,147,26,.18);color:var(--accent);border:1px solid rgba(247,147,26,.4);padding:.1rem .4rem;border-radius:5px;font-weight:700;letter-spacing:.04em}
+  .top a{margin-left:auto;color:#aeb6c2;text-decoration:none;font-size:.85rem}
+  .wrap{max-width:560px;margin:0 auto;padding:1rem}
+  .bar{display:flex;align-items:center;gap:.6rem;margin-bottom:1rem}
+  select{font:inherit;border:1px solid var(--line);border-radius:8px;padding:.5rem .6rem;background:#fff;flex:1}
+  .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:1.1rem;margin-bottom:1rem;text-align:center}
+  .bal{font-size:2.4rem;font-weight:800;color:var(--accent);line-height:1}
+  .bal .u{font-size:.4em;color:var(--mut);font-weight:600}
+  .sub{color:var(--mut);font-size:.85rem;margin-top:.2rem}
+  #qr{display:inline-block;margin:.8rem auto;background:#fff;padding:.5rem;border-radius:10px;border:1px solid var(--line)}
+  #qr img,#qr canvas{display:block}
+  .addr{font:12px ui-monospace,Menlo,monospace;word-break:break-all;background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:.5rem .6rem;cursor:pointer}
+  .addr:hover{border-color:var(--accent)}
+  .row{display:flex;gap:.5rem;justify-content:center;margin-top:.6rem;flex-wrap:wrap}
+  button,a.btn{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:.45rem .9rem;font:inherit;font-weight:600;cursor:pointer;text-decoration:none;display:inline-block}
+  button:hover,a.btn:hover{background:var(--accent-d)}
+  a.btn.ghost{background:#fff;color:#1f2733;border:1px solid var(--line)}
+  .npub{font:11px ui-monospace,Menlo,monospace;color:var(--mut);word-break:break-all;margin-top:.8rem}
+  .muted{color:var(--mut)}
+  .note{font-size:.8rem;color:var(--mut);margin-top:.4rem}
+  .toast{position:fixed;left:50%;bottom:1.2rem;transform:translateX(-50%);background:var(--slate);color:#fff;padding:.5rem 1rem;border-radius:9px;font-size:.88rem;opacity:0;transition:opacity .2s;pointer-events:none}
+  .toast.show{opacity:1}
+</style>
+</head>
+<body>
+<div class="top"><b>taproot</b><span class="exp">EXPERIMENTAL</span><a href="../../../">&uarr; root</a></div>
+<div class="wrap"><div id="app"></div></div>
+<div class="toast" id="toast"></div>
+
+<script src="https://unpkg.com/xlogin"></script>
+<script src="https://cdn.jsdelivr.net/gh/davidshimjs/qrcodejs/qrcode.min.js"></script>
+<script>
+// taproot - a multi-currency taproot wallet keyed by your identity (nostr/Solid).
+// Phase 1: receive + balance. Your secp256k1 key -> a taproot address per chain
+// (bech32m with the chain's prefix). Send (signing) is Phase 2.
+"use strict";
+var PIM = "http://www.w3.org/ns/pim/space#";
+var CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l", BECH32=1, BECH32M=0x2bc830a3;
+var NETWORKS = {
+  bitcoin_testnet4:{ name:"Bitcoin Testnet4", coin:"tBTC", prefix:"tb", api:"https://mempool.space/testnet4/api", exp:"https://mempool.space/testnet4", mempool:true },
+  bitcoin_testnet3:{ name:"Bitcoin Testnet3", coin:"tBTC", prefix:"tb", api:"https://mempool.space/testnet/api", exp:"https://mempool.space/testnet", mempool:true },
+  bitcoin_mainnet:{ name:"Bitcoin", coin:"BTC", prefix:"bc", api:"https://mempool.space/api", exp:"https://mempool.space", mempool:true },
+  litecoin_mainnet:{ name:"Litecoin", coin:"LTC", prefix:"ltc", exp:"https://litecoinspace.org" },
+  litecoin_testnet:{ name:"Litecoin Testnet", coin:"tLTC", prefix:"tltc", exp:"https://litecoinspace.org/testnet" },
+  vertcoin_mainnet:{ name:"Vertcoin", coin:"VTC", prefix:"vtc", exp:"https://vtc5.trezor.io" },
+  vertcoin_testnet:{ name:"Vertcoin Testnet", coin:"tVTC", prefix:"tvtc", exp:"https://testnet.vtconline.org" }
+};
+var app=document.getElementById("app"), toastEl=document.getElementById("toast");
+var XONLY=null, NET="bitcoin_testnet4";
+
+function me(){ return window.xlogin && window.xlogin.id; }
+function authFetch(u,o){ return ((window.xlogin && window.xlogin.authFetch)||fetch)(u,o); }
+function esc(s){ return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];}); }
+function idOf(v){ return typeof v==="string"?v:(v&&v["@id"])||null; }
+function valOf(v){ if(v==null)return null;if(typeof v!=="object")return v;if(Array.isArray(v))return v.length?valOf(v[0]):null;return v["@value"]||v["@id"]||null; }
+function subjects(d){ return Array.isArray(d["@graph"])?d["@graph"]:(Array.isArray(d)?d:[d]); }
+function hexToU8(h){ var b=new Uint8Array(h.length/2); for(var i=0;i<b.length;i++)b[i]=parseInt(h.slice(i*2,i*2+2),16); return b; }
+function isHex(s){ return typeof s==="string"&&s.length===64&&/^[0-9a-f]{64}$/i.test(s); }
+
+// --- bech32 / bech32m (proven, matches the reference's taproot derivation) ---
+function polymod(v){ var G=[0x3b6a57b2,0x26508e6d,0x1ea119fa,0x3d4233dd,0x2a1462b3],c=1; for(var x of v){var b=c>>25;c=((c&0x1ffffff)<<5)^x;for(var i=0;i<5;i++)if((b>>i)&1)c^=G[i];} return c; }
+function hrpExpand(h){ var r=[]; for(var c of h)r.push(c.charCodeAt(0)>>5); r.push(0); for(var c2 of h)r.push(c2.charCodeAt(0)&31); return r; }
+function convertBits(d,from,to,pad){ var a=0,b=0,r=[],m=(1<<to)-1; for(var v of d){a=(a<<from)|v;b+=from;while(b>=to){b-=to;r.push((a>>b)&m);}} if(pad&&b>0)r.push((a<<(to-b))&m); return r; }
+function bechEncode(hrp,data5,spec){ var enc=hrpExpand(hrp).concat(data5,[0,0,0,0,0,0]); var mod=polymod(enc)^spec; var ck=[0,1,2,3,4,5].map(function(i){return (mod>>(5*(5-i)))&31;}); var s=hrp+"1"; data5.concat(ck).forEach(function(v){s+=CHARSET[v];}); return s; }
+function taprootAddress(xonly,prefix){ return bechEncode(prefix,[1].concat(convertBits(xonly,8,5,true)),BECH32M); }   // witness v1
+function npub(xonly){ return bechEncode("npub",convertBits(xonly,8,5,true),BECH32); }
+
+// --- identity key (nostr pubkey, or Solid WebID CID Multikey) ---
+function getLd(u){ return authFetch(u,{headers:{Accept:"application/ld+json"}}).then(function(r){return r.ok?r.json().catch(function(){return null;}):null;}).catch(function(){return null;}); }
+function decodeMultibaseXOnly(mb){ try{ var bytes; if(mb[0]==="f")bytes=hexToU8(mb.slice(1)); else return null; if(bytes[0]===0xe7&&bytes[1]===0x01)bytes=bytes.slice(2); if(bytes.length===33&&(bytes[0]===2||bytes[0]===3))bytes=bytes.slice(1); return bytes.length===32?bytes:null; }catch(e){return null;} }
+function identityXOnly(){
+  var x=window.xlogin; if(!x||!x.id) return Promise.resolve(null);
+  if(x.type==="nostr"){ return Promise.resolve().then(function(){ return window.nostr?window.nostr.getPublicKey():String(x.id); }).then(function(pk){ return isHex(pk)?hexToU8(pk):null; }).catch(function(){return null;}); }
+  return getLd(String(x.id).replace(/#.*$/,"")).then(function(doc){
+    var vms=(doc&&doc.verificationMethod)||[]; if(!Array.isArray(vms))vms=[vms];
+    for(var i=0;i<vms.length;i++){ var mb=vms[i]&&vms[i].publicKeyMultibase; var xo=mb&&decodeMultibaseXOnly(mb); if(xo)return xo; }
+    return null;
+  }).catch(function(){return null;});
+}
+
+function fetchBalance(addr,net){
+  if(!net.mempool||!net.api) return Promise.resolve(null);
+  return fetch(net.api+"/address/"+addr+"/utxo").then(function(r){return r.ok?r.json():null;})
+    .then(function(u){ return Array.isArray(u)?u.reduce(function(s,x){return s+(x.value||0);},0):null; }).catch(function(){return null;});
+}
+function toast(t){ toastEl.textContent=t; toastEl.classList.add("show"); clearTimeout(toast._t); toast._t=setTimeout(function(){toastEl.classList.remove("show");},1500); }
+
+function render(){
+  if(!me()){ app.innerHTML='<div class="card" style="text-align:left"><h2 style="margin:.2rem 0">taproot</h2><p>A multi-currency <b>taproot wallet</b> keyed by your identity — your key is your address across Bitcoin, Litecoin & Vertcoin.</p><p class="muted">Sign in (login pill, bottom-right) to see your addresses & balances.</p></div>'; return; }
+  if(!XONLY){ app.innerHTML='<div class="card muted">Deriving your key…</div>'; return; }
+  var net=NETWORKS[NET], addr=taprootAddress(XONLY,net.prefix);
+  var opts=Object.keys(NETWORKS).map(function(k){return '<option value="'+k+'"'+(k===NET?" selected":"")+'>'+esc(NETWORKS[k].name)+'</option>';}).join("");
+  app.innerHTML =
+    '<div class="bar"><select id="net">'+opts+'</select></div>'+
+    '<div class="card">'+
+      '<div class="bal" id="bal">—<span class="u"> '+esc(net.coin)+'</span></div>'+
+      '<div class="sub">receive on '+esc(net.name)+'</div>'+
+      '<div id="qr"></div>'+
+      '<div class="addr" id="addr" title="click to copy">'+esc(addr)+'</div>'+
+      '<div class="row"><button id="copy">Copy</button><a class="btn ghost" href="'+esc(net.exp)+'/address/'+esc(addr)+'" target="_blank" rel="noopener">Explorer ↗</a></div>'+
+      (net.mempool?"":'<div class="note">Balance via explorer for this chain (Phase 2).</div>')+
+      '<div class="npub" title="your nostr identity (same key)">nostr: '+esc(npub(XONLY))+'</div>'+
+    '</div>'+
+    '<div class="note" style="text-align:center">Phase 1: receive + balance. Sending is coming next — and will be testnet-tested before mainnet.</div>';
+  document.getElementById("net").onchange=function(){ NET=this.value; render(); };
+  document.getElementById("copy").onclick=function(){ navigator.clipboard&&navigator.clipboard.writeText(addr); toast("Address copied"); };
+  document.getElementById("addr").onclick=function(){ navigator.clipboard&&navigator.clipboard.writeText(addr); toast("Address copied"); };
+  try{ var q=document.getElementById("qr"); q.innerHTML=""; new QRCode(q,{text:addr,width:160,height:160,correctLevel:QRCode.CorrectLevel.M}); }catch(e){}
+  if(net.mempool){ fetchBalance(addr,net).then(function(sats){ var el=document.getElementById("bal"); if(!el)return; el.innerHTML=(sats==null?"—":(sats/1e8).toLocaleString(undefined,{maximumFractionDigits:8}))+'<span class="u"> '+esc(net.coin)+'</span>'; if(sats!=null){ var sub=el.nextElementSibling; if(sub)sub.textContent=sats.toLocaleString()+" sats · "+net.name; } }); }
+}
+
+function start(){
+  if(!me()){ render(); return; }
+  XONLY=null; render();
+  identityXOnly().then(function(x){ XONLY=x; if(!x){ app.innerHTML='<div class="card muted">Could not derive a key from your identity.</div>'; return; } render(); });
+}
+document.addEventListener("xlogin", start);
+document.addEventListener("xlogout", function(){ XONLY=null; render(); });
+start();
+</script>
+</body>
+</html>
