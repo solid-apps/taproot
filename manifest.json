@@ -1,7 +1,7 @@
 {
   "name": "taproot",
   "short_name": "taproot",
-  "description": "A multi-currency taproot wallet keyed by your identity (nostr/Solid) — receive + balance across Bitcoin, Litecoin, Vertcoin. Experimental.",
+  "description": "A multi-currency taproot wallet keyed by your identity (nostr/Solid) — receive, balance, and send across Bitcoin, Litecoin, Vertcoin. Experimental.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
